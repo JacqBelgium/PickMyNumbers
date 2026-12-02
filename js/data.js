@@ -5,6 +5,8 @@
 // DATASET
 // =====================
 let ALL_DRAWS = [
+  { date:'1 dec 2026', draw:2003, nums:[10,14,15,17,23], stars:[8,12], machine:15, bal:19 },
+  { date:'27 nov 2026', draw:2002, nums:[12,17,26,34,38], stars:[5,9], machine:13, bal:21 },
   { date:'24 nov 2026', draw:2001, nums:[3,5,37,44,49], stars:[5,6], machine:13, bal:21 },
   { date:'20 nov 2026', draw:2000, nums:[8,21,24,30,49], stars:[1,8], machine:13, bal:21 },
   { date:'17 nov 2026', draw:1999, nums:[35,37,38,46,48], stars:[1,2], machine:13, bal:21 },
