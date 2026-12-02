@@ -1438,7 +1438,7 @@ document.addEventListener('DOMContentLoaded', function() {
     updateSom();
     updateConsec();
     setOverlap(1);
-    selectTickets(3);
+    selectTickets(6);
     const nd = document.getElementById('nextDraw');
     if (nd) nd.textContent = nextDrawDate();
     if (typeof updateProfileDisplay === 'function') updateProfileDisplay();
