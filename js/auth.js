@@ -348,12 +348,12 @@ function selectLoginProfile(profile) {
 // =====================
 // Profiel limieten
 const PROFILE_LIMITS = {
-  standard: { tickets: [1,3], nums: [5,5], stars: [2,2] },  // Freemium: vast 5+2
+  standard: { tickets: [1,6], nums: [5,5], stars: [2,2] },  // Freemium: vast 5+2
   custom:   { tickets: [1,10], nums: [5,8], stars: [2,4] }  // Premium: instelbaar
 };
 
 // Huidige waarden — globaal zodat generator.js er bij kan
-window.profileValues = { tickets: 3, nums: 5, stars: 2 };
+window.profileValues = { tickets: 6, nums: 5, stars: 2 };
 
 function selectProfileMain(profile) {
   selectedProfile = profile;
@@ -371,7 +371,7 @@ function selectProfileMain(profile) {
 
   // Freemium: reset naar standaard
   if (profile === 'standard') {
-    window.profileValues = { tickets: 3, nums: 5, stars: 2 };
+    window.profileValues = { tickets: 6, nums: 5, stars: 2 };
   }
 
   // Update display
@@ -381,7 +381,7 @@ function selectProfileMain(profile) {
   const note = document.getElementById('profileLimitNote');
   if (note) {
     note.textContent = profile === 'standard'
-      ? 'Freemium: max 3 tickets · 5 numbers · 4 stars'
+      ? 'Freemium: max 6 tickets · 5 numbers · 4 stars'
       : 'Premium: max 10 tickets · 8 numbers · 4 stars';
   }
 
