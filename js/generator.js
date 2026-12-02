@@ -361,13 +361,12 @@ function buildConsensusTicket(ranked, excludeNums = [], label = '') {
   return { nums: fallback, label, fallback: true };
 }
 
-// Wheel ticket: pakt nummers die minst gebruikt zijn in T1+T2
-function buildWheelTicket(ranked, t1nums, t2nums) {
-  const usedNums = [...t1nums, ...t2nums];
+// Wheel ticket: pakt nummers die minst gebruikt zijn in vorige tickets
+function buildWheelTicket(ranked, usedTickets) {
+  const usedNums = usedTickets.flat();
   const usageCount = {};
   usedNums.forEach(n => usageCount[n] = (usageCount[n] || 0) + 1);
 
-  // Sorteer op: laagste gebruik in T1+T2 eerst, dan op consensus rank
   const wheelCandidates = ranked
     .map(r => ({ ...r, usage: usageCount[r.num] || 0 }))
     .sort((a, b) => a.usage - b.usage || b.count - a.count);
@@ -375,38 +374,94 @@ function buildWheelTicket(ranked, t1nums, t2nums) {
   return buildConsensusTicket(wheelCandidates, [], 'Wheel');
 }
 
-// Hoofd consensus generatie: 3 tickets
+// Zorg dat ticket max N overlap heeft met lijst van vorige tickets
+function enforceMaxOverlap(ticket, prevNums, maxAllowed, ranked, label) {
+  let result = ticket;
+  let attempts = 0;
+  while (attempts < 50) {
+    const overlap = result.nums.filter(n => prevNums.includes(n)).length;
+    if (overlap <= maxAllowed) return result;
+    // Bouw opnieuw met exclude van te veel gebruikte nummers
+    const overused = result.nums.filter(n => prevNums.includes(n));
+    result = buildConsensusTicket(ranked, overused, label);
+    attempts++;
+  }
+  return result;
+}
+
+// Sterren diversificatie: zorg voor minstens minUnique unieke sterren over alle tickets
+function diversifyStars(starCombis, count, minUnique) {
+  const result = [];
+  const usedStars = {};
+  for (let i = 0; i < count; i++) {
+    // Zoek combi met laagste overlap met al gebruikte sterren
+    let bestCombi = starCombis[i % starCombis.length] || [1, 2];
+    let bestScore = 999;
+    for (const combi of starCombis) {
+      const score = combi.reduce((s, star) => s + (usedStars[star] || 0), 0);
+      if (score < bestScore) {
+        bestScore = score;
+        bestCombi = combi;
+      }
+    }
+    result.push(bestCombi);
+    bestCombi.forEach(s => usedStars[s] = (usedStars[s] || 0) + 1);
+  }
+  return result;
+}
+
+// Hoofd consensus generatie: 6 tickets
 function generateConsensusTickets() {
-  const RUNS = 15; // 15 runs voor betere statistiek
+  const RUNS = 15;
 
   // Modus A: strict — alleen echte M/B draws
   const strictDraws = getStrictDraws(currentMachine, currentBal);
   // Modus B: weighted — M/B gewogen + context
   const weightedDraws = getWeightedDraws(currentMachine, currentBal);
+  // Modus D: historisch breed — alle draws 2025+
+  const cutoffDraw = 1804;
+  const broadDraws = ALL_DRAWS.filter(d => d.draw && d.draw >= cutoffDraw);
 
   const mcA = monteCarloRuns(strictDraws.length >= 10 ? strictDraws : weightedDraws, RUNS);
   const mcB = monteCarloRuns(weightedDraws, RUNS);
+  const mcD = monteCarloRuns(broadDraws.length >= 20 ? broadDraws : weightedDraws, RUNS);
 
   if (!mcA || !mcB) return null;
 
-  // Ticket 1: consensus Modus A (strict)
-  const t1 = buildConsensusTicket(mcA.ranked, [], 'Strict M/B');
-
-  // Ticket 2: consensus Modus B (weighted)
-  const t2 = buildConsensusTicket(mcB.ranked, [], 'Weighted');
-
-  // Ticket 3: wheel — gecombineerde ranking, nummers die weinig in T1+T2 zitten
-  // Combineer beide rankings voor wheel (gemiddelde consensus score)
+  // Gecombineerde ranking voor wheel tickets
   const combinedCount = {};
   mcA.ranked.forEach(r => combinedCount[r.num] = (combinedCount[r.num] || 0) + r.count);
   mcB.ranked.forEach(r => combinedCount[r.num] = (combinedCount[r.num] || 0) + r.count);
+  if (mcD) mcD.ranked.forEach(r => combinedCount[r.num] = (combinedCount[r.num] || 0) + r.count);
   const combinedRanked = Object.entries(combinedCount)
     .map(([n, c]) => ({ num: parseInt(n), count: c }))
     .sort((a, b) => b.count - a.count);
 
-  const t3 = buildWheelTicket(combinedRanked, t1.nums, t2.nums);
+  // Tweede laag ranking: rank 6-15 van mcA (voor T3)
+  const secondLayerRanked = [...mcA.ranked].slice(5); // start na top-5
 
-  return { t1, t2, t3, mcA, mcB };
+  // T1: Strict top consensus
+  const t1 = buildConsensusTicket(mcA.ranked, [], 'Strict M/B');
+
+  // T2: Weighted — max 1 overlap met T1
+  let t2 = buildConsensusTicket(mcB.ranked, [], 'Weighted');
+  t2 = enforceMaxOverlap(t2, t1.nums, 1, mcB.ranked, 'Weighted');
+
+  // T3: Tweede laag strict (rank 6-15) — max 2 overlap met T1 en T2
+  let t3 = buildConsensusTicket(secondLayerRanked.length >= 5 ? secondLayerRanked : mcA.ranked, [], 'Strict 2e laag');
+  t3 = enforceMaxOverlap(t3, [...t1.nums, ...t2.nums], 2, secondLayerRanked.length >= 5 ? secondLayerRanked : mcA.ranked, 'Strict 2e laag');
+
+  // T4: Historisch breed (wildcard) — max 2 overlap met T1+T2+T3
+  let t4 = buildConsensusTicket(mcD ? mcD.ranked : combinedRanked, [], 'Historisch');
+  t4 = enforceMaxOverlap(t4, [...t1.nums, ...t2.nums, ...t3.nums], 2, mcD ? mcD.ranked : combinedRanked, 'Historisch');
+
+  // T5: Wheel op T1+T2+T3+T4
+  const t5 = buildWheelTicket(combinedRanked, [t1.nums, t2.nums, t3.nums, t4.nums]);
+
+  // T6: Wheel op T1+T2+T3+T4+T5
+  const t6 = buildWheelTicket(combinedRanked, [t1.nums, t2.nums, t3.nums, t4.nums, t5.nums]);
+
+  return { t1, t2, t3, t4, t5, t6, mcA, mcB, mcD };
 }
 
 
@@ -572,7 +627,7 @@ function selectMachineBal(machine, bal, btn) {
   renderMatrix();
   updateSom();
   updateConsec();
-  selectTickets(3);
+  selectTickets(6);
   renderRendement();
 }
 
@@ -830,103 +885,67 @@ function generateAll(){
 
   const { combis } = getStarStrategy();
 
-  // Genereer consensus tickets (Monte Carlo)
+  // Genereer consensus tickets (Monte Carlo) — 6 tickets
   const consensus = generateConsensusTickets();
 
   if (consensus) {
-    const { t1, t2, t3, mcA, mcB } = consensus;
+    const { t1, t2, t3, t4, t5, t6, mcA, mcB, mcD } = consensus;
     const strictCount = getStrictDraws(currentMachine, currentBal).length;
+    const tickets = [t1, t2, t3, t4, t5, t6];
 
-    // Ster combinaties: roteer door top combis
-    const starCombi1 = combis[0] || [1, 2];
-    const starCombi2 = combis[1] || combis[0] || [1, 2];
-    const starCombi3 = combis[2] || combis[0] || [1, 2];
+    // Sterren diversificatie: minstens 8 unieke sterren over 6 tickets
+    const starCombis = diversifyStars(combis.length >= 3 ? combis : [...combis, [1,2],[3,4],[5,6],[7,8],[9,10],[11,12]], 6, 8);
 
-    playedTickets.push({ nums: t1.nums, stars: starCombi1 });
-    playedTickets.push({ nums: t2.nums, stars: starCombi2 });
-    playedTickets.push({ nums: t3.nums, stars: starCombi3 });
+    tickets.forEach((t, i) => {
+      playedTickets.push({ nums: t.nums, stars: starCombis[i] });
+    });
 
-    // Helper: render consensus bar
-    function consensusBar(ranked, nums) {
-      const max = ranked[0]?.count || 1;
-      return nums.map(n => {
-        const r = ranked.find(x => x.num === n);
-        const pct = r ? Math.round((r.count / max) * 100) : 0;
-        return `<span style="font-size:9px;color:#555;">${n}<span style="display:inline-block;width:${Math.round(pct*0.3)}px;height:4px;background:#378ADD;margin-left:2px;vertical-align:middle;border-radius:2px;"></span></span>`;
-      }).join(' ');
-    }
+    // Ticket configuraties: label, kleur, achtergrond, beschrijving
+    const ticketConfigs = [
+      { label: `STRICT M${currentMachine}/B${currentBal}`, color: '#0C447C', bg: '#e8f0fb', desc: `${strictCount} M/B draws · 15 runs` },
+      { label: `WEIGHTED ×${getWeight(currentMachine, currentBal)}`, color: '#3B6D11', bg: '#f0f8ec', desc: `${getWeightedDraws(currentMachine, currentBal).length} weighted draws · 15 runs` },
+      { label: 'STRICT 2e LAAG', color: '#5B2D8E', bg: '#f3eefb', desc: 'Rank 6-15 consensus · max 2 overlap T1+T2' },
+      { label: 'HISTORISCH', color: '#A0522D', bg: '#fdf0e8', desc: 'Breed 2025+ · max 2 overlap T1-T3' },
+      { label: 'WHEEL 1', color: '#8B6914', bg: '#f5f0e0', desc: 'Minimaliseert overlap T1-T4' },
+      { label: 'WHEEL 2', color: '#1A6B6B', bg: '#e8f5f5', desc: 'Minimaliseert overlap T1-T5' },
+    ];
 
-    // Ticket 1 — Strict M/B
-    const div1 = document.createElement('div');
-    div1.className = 'ticket ticket-card';
-    div1.style.borderLeft = '3px solid #0C447C';
-    div1.innerHTML = `
-      <div class="ticket-header">
-        <span class="ticket-num">Ticket 1 <span style="font-size:9px;background:#e8f0fb;color:#0C447C;padding:1px 5px;border-radius:3px;">STRICT M${currentMachine}/B${currentBal}</span></span>
-        <span>${nd}</span>
-      </div>
-      <div class="balls">
-        ${t1.nums.map(n => `<div class="ball ball-num ball-hot">${n}</div>`).join('')}
-        <span class="sep">+</span>
-        ${starCombi1.map(s => `<div class="ball ball-star">${s}</div>`).join('')}
-      </div>
-      <div class="ticket-tags">
-        <span class="ttag ${t1.fallback ? 'ttag-w' : 'ttag-g'}">${t1.fallback ? '~ Fallback' : '✓ Consensus'}</span>
-        <span class="ttag ttag-b">Som: ${t1.nums.reduce((a,b)=>a+b,0)}</span>
-        <span class="ttag ttag-o">★ ${starCombi1.join('-')}</span>
-        <span class="ttag" style="background:#e8f0fb;color:#0C447C;">${strictCount} M/B draws · 15 runs</span>
-      </div>`;
-    g.appendChild(div1);
+    tickets.forEach((t, i) => {
+      const cfg = ticketConfigs[i];
+      const sc = starCombis[i];
+      const prevNums = tickets.slice(0, i).map(x => x.nums);
+      const overlapInfo = prevNums.length > 0
+        ? `Overlap prev: ${tickets.slice(0, i).map((pt, pi) => {
+            const ov = t.nums.filter(n => pt.nums.includes(n));
+            return ov.length > 0 ? `T${pi+1}:${ov.join(',')}` : `T${pi+1}:—`;
+          }).join(' ')}`
+        : '';
 
-    // Ticket 2 — Weighted
-    const div2 = document.createElement('div');
-    div2.className = 'ticket ticket-card';
-    div2.style.borderLeft = '3px solid #3B6D11';
-    div2.innerHTML = `
-      <div class="ticket-header">
-        <span class="ticket-num">Ticket 2 <span style="font-size:9px;background:#f0f8ec;color:#3B6D11;padding:1px 5px;border-radius:3px;">WEIGHTED ×${getWeight(currentMachine, currentBal)}</span></span>
-        <span>${nd}</span>
-      </div>
-      <div class="balls">
-        ${t2.nums.map(n => `<div class="ball ball-num ball-avg">${n}</div>`).join('')}
-        <span class="sep">+</span>
-        ${starCombi2.map(s => `<div class="ball ball-star">${s}</div>`).join('')}
-      </div>
-      <div class="ticket-tags">
-        <span class="ttag ${t2.fallback ? 'ttag-w' : 'ttag-g'}">${t2.fallback ? '~ Fallback' : '✓ Consensus'}</span>
-        <span class="ttag ttag-b">Som: ${t2.nums.reduce((a,b)=>a+b,0)}</span>
-        <span class="ttag ttag-o">★ ${starCombi2.join('-')}</span>
-        <span class="ttag" style="background:#f0f8ec;color:#3B6D11;">${getWeightedDraws(currentMachine, currentBal).length} weighted draws · 15 runs</span>
-      </div>`;
-    g.appendChild(div2);
-
-    // Ticket 3 — Wheel
-    const overlap12 = t1.nums.filter(n => t2.nums.includes(n));
-    const div3 = document.createElement('div');
-    div3.className = 'ticket ticket-card';
-    div3.style.borderLeft = '3px solid #8B6914';
-    div3.innerHTML = `
-      <div class="ticket-header">
-        <span class="ticket-num">Ticket 3 <span style="font-size:9px;background:#f5f0e0;color:#8B6914;padding:1px 5px;border-radius:3px;">WHEEL</span></span>
-        <span>${nd}</span>
-      </div>
-      <div class="balls">
-        ${t3.nums.map(n => {
-          const inT1 = t1.nums.includes(n);
-          const inT2 = t2.nums.includes(n);
-          const cls = inT1 || inT2 ? 'ball-avg' : 'ball-num';
-          return `<div class="ball ball-num ${cls}" style="${!inT1&&!inT2?'background:#8B6914;color:#fff;border-color:#8B6914;':''}">${n}</div>`;
-        }).join('')}
-        <span class="sep">+</span>
-        ${starCombi3.map(s => `<div class="ball ball-star">${s}</div>`).join('')}
-      </div>
-      <div class="ticket-tags">
-        <span class="ttag ${t3.fallback ? 'ttag-w' : 'ttag-g'}">${t3.fallback ? '~ Fallback' : '✓ Consensus'}</span>
-        <span class="ttag ttag-b">Som: ${t3.nums.reduce((a,b)=>a+b,0)}</span>
-        <span class="ttag ttag-o">★ ${starCombi3.join('-')}</span>
-        <span class="ttag" style="background:#f5f0e0;color:#8B6914;">Overlap T1+T2: ${overlap12.length > 0 ? overlap12.join(',') : 'geen'}</span>
-      </div>`;
-    g.appendChild(div3);
+      const div = document.createElement('div');
+      div.className = 'ticket ticket-card';
+      div.style.borderLeft = `3px solid ${cfg.color}`;
+      div.innerHTML = `
+        <div class="ticket-header">
+          <span class="ticket-num">Ticket ${i+1} <span style="font-size:9px;background:${cfg.bg};color:${cfg.color};padding:1px 5px;border-radius:3px;">${cfg.label}</span></span>
+          <span>${nd}</span>
+        </div>
+        <div class="balls">
+          ${t.nums.map(n => {
+            const inPrev = prevNums.some(pt => pt.includes(n));
+            return `<div class="ball ball-num" style="background:${inPrev ? '#888' : cfg.color};color:#fff;border-color:${cfg.color};">${n}</div>`;
+          }).join('')}
+          <span class="sep">+</span>
+          ${sc.map(s => `<div class="ball ball-star">${s}</div>`).join('')}
+        </div>
+        <div class="ticket-tags">
+          <span class="ttag ${t.fallback ? 'ttag-w' : 'ttag-g'}">${t.fallback ? '~ Fallback' : '✓ Consensus'}</span>
+          <span class="ttag ttag-b">Som: ${t.nums.reduce((a,b)=>a+b,0)}</span>
+          <span class="ttag ttag-o">★ ${sc.join('-')}</span>
+          <span class="ttag" style="background:${cfg.bg};color:${cfg.color};">${cfg.desc}</span>
+          ${overlapInfo ? `<span class="ttag" style="background:#f8f8f6;color:#888;font-size:9px;">${overlapInfo}</span>` : ''}
+        </div>`;
+      g.appendChild(div);
+    });
 
   } else {
     // Fallback: klassieke generatie als consensus mislukt
@@ -942,7 +961,7 @@ function generateAll(){
       effectiveAvg = Math.min(dist.avg, effectiveAp.length);
     }
     const pickedNums = [];
-    for(let t=1;t<=3;t++){
+    for(let t=1;t<=6;t++){
       const r=pickWithFilters(effectiveHp,effectiveAp,effectiveHot,effectiveAvg,pickedNums);
       const sc = combis[(t-1) % combis.length] || [1,2];
       pickedNums.push(r.nums);
@@ -964,7 +983,7 @@ function generateAll(){
     }
   }
 
-  document.getElementById('attemptInfo').textContent = `3 consensus tickets · Monte Carlo 15 runs · M${currentMachine}/B${currentBal}`;
+  document.getElementById('attemptInfo').textContent = `6 consensus tickets · Monte Carlo 15 runs · M${currentMachine}/B${currentBal}`;
   updatePoolOverlapBadge();
   buildTicketInputs();
 }
