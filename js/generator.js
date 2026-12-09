@@ -128,6 +128,10 @@ function getPickDistFromDraws(draws) {
   return active > 0 && hot / active > 0.5 ? { hot: 3, avg: 2 } : { hot: 2, avg: 3 };
 }
 
+// Ster-indeling: 'rank' = top 3 hot / onderste 3 cold / rest avg, 'threshold' = ±30% t.o.v. gemiddelde
+const STAR_TIER_MODE = 'rank';
+const STAR_TIER_COUNT = 3;
+
 function getStarStrategy(){
   const mbDraws = ALL_DRAWS.filter(d => d.machine === currentMachine && d.bal === currentBal);
   const weighted = mbDraws.length >= 10 ? mbDraws : getWeightedDraws(currentMachine, currentBal);
@@ -158,6 +162,15 @@ function getStarStrategy(){
     const combinedScore = (freqScore * 0.5) + (overdueScore * 0.5);
     const tier = f >= hotThresh ? 'hot' : f <= coldThresh ? 'cold' : 'avg';
     starData.push({n, f, freqScore, overdueScore, combinedScore, tier, lastSeen});
+  }
+
+  // Rangordelijke indeling: top N = hot, onderste N = cold, rest = avg.
+  // Zet STAR_TIER_MODE op 'threshold' om terug te keren naar de drempelmethode (±30%).
+  if (STAR_TIER_MODE === 'rank') {
+    const byFreq = [...starData].sort((a,b) => b.f - a.f || b.combinedScore - a.combinedScore);
+    byFreq.forEach((s, i) => {
+      s.tier = i < STAR_TIER_COUNT ? 'hot' : i >= byFreq.length - STAR_TIER_COUNT ? 'cold' : 'avg';
+    });
   }
 
   starData.sort((a,b) => b.combinedScore - a.combinedScore);
